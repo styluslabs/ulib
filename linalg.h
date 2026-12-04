@@ -58,7 +58,7 @@
 #include <functional>   // For std::hash declaration
 
 // In Visual Studio 2015, `constexpr` applied to a member function implies `const`, which causes ambiguous overload resolution
-#if _MSC_VER <= 1900
+#if defined(_MSC_VER) && _MSC_VER <= 1900
 #define LINALG_CONSTEXPR14
 #else
 #define LINALG_CONSTEXPR14 constexpr
@@ -623,6 +623,10 @@ namespace linalg
     template<class T, int M, int N, int P, int Q> LINALG_INLINE constexpr mat<T,M,Q> mul(const mat<T,M,N> & a, const mat<T,N,P> & b, const mat<T,P,Q> & c) { return mul(mul(a,b),c); }
     template<class T, int M, int N, int P, int Q> LINALG_INLINE constexpr vec<T,M> mul(const mat<T,M,N> & a, const mat<T,N,P> & b, const mat<T,P,Q> & c, const vec<T,Q> & d) { return mul(mul(a,b,c),d); }
     template<class T, int M, int N, int P, int Q, int R> LINALG_INLINE constexpr mat<T,M,R> mul(const mat<T,M,N> & a, const mat<T,N,P> & b, const mat<T,P,Q> & c, const mat<T,Q,R> & d) { return mul(mul(a,b,c),d); }
+    // names for the matrix product that can't be confused with the component-wise product: matmul() (as in numpy), and
+    //  dot() since each element is a dot product of a row of a with a column of b; any combination accepted by mul()
+    template<class T, int M, int N, class... R> LINALG_INLINE constexpr auto matmul(const mat<T,M,N> & a, const R &... r) -> decltype(mul(a, r...)) { return mul(a, r...); }
+    template<class T, int M, int N, class... R> LINALG_INLINE constexpr auto dot   (const mat<T,M,N> & a, const R &... r) -> decltype(mul(a, r...)) { return mul(a, r...); }
     template<class T, int M> constexpr mat<T,M,1> outerprod(const vec<T,M> & a, const vec<T,1> & b) { return {a*b.x}; }
     template<class T, int M> constexpr mat<T,M,2> outerprod(const vec<T,M> & a, const vec<T,2> & b) { return {a*b.x, a*b.y}; }
     template<class T, int M> constexpr mat<T,M,3> outerprod(const vec<T,M> & a, const vec<T,3> & b) { return {a*b.x, a*b.y, a*b.z}; }
@@ -642,11 +646,10 @@ namespace linalg
     template<class T> constexpr mat<T,3,3> adjugate(const mat<T,3,3> & a);
     template<class T> constexpr mat<T,4,4> adjugate(const mat<T,4,4> & a);
     template<class T, int N> constexpr mat<T,N,N> comatrix(const mat<T,N,N> & a) { return transpose(adjugate(a)); }
-    template<class T> constexpr T determinant(const mat<T,1,1> & a) { return a.x.x; }
-    template<class T> constexpr T determinant(const mat<T,2,2> & a) { return a.x.x*a.y.y - a.x.y*a.y.x; }
-    template<class T> constexpr T determinant(const mat<T,3,3> & a) { return a.x.x*(a.y.y*a.z.z - a.z.y*a.y.z) + a.x.y*(a.y.z*a.z.x - a.z.z*a.y.x) + a.x.z*(a.y.x*a.z.y - a.z.x*a.y.y); }
-    template<class T> constexpr T determinant(const mat<T,4,4> & a);
-    template<class T, int N> constexpr mat<T,N,N> inverse(const mat<T,N,N> & a) { return adjugate(a)/determinant(a); }
+    // Laplace expansion along the first row: a * adj(a) = det(a) * I; when inlined, the unused columns of adj(a) are
+    //  optimized away; inverse() shares the cofactors with the determinant and multiplies by 1/det
+    template<class T, int N> constexpr T determinant(const mat<T,N,N> & a) { return dot(a.row(0), adjugate(a).x); }
+    template<class T, int N> constexpr mat<T,N,N> inverse(const mat<T,N,N> & a) { const mat<T,N,N> adj = adjugate(a); return adj * (T(1)/dot(a.row(0), adj.x)); }
 
     // Vectors and matrices can be used as ranges
     template<class T, int M>       T * begin(      vec<T,M> & a) { return &a.x; }
@@ -669,7 +672,7 @@ namespace linalg
     template<class T> mat<T,4,4> pose_matrix       (const vec<T,4> & q, const vec<T,3> & p) { return {{qxdir(q),0}, {qydir(q),0}, {qzdir(q),0}, {p,1}}; }
     template<class T> mat<T,4,4> lookat_matrix     (const vec<T,3> & eye, const vec<T,3> & center, const vec<T,3> & view_y_dir, fwd_axis fwd = neg_z);
     template<class T> mat<T,4,4> frustum_matrix    (T x0, T x1, T y0, T y1, T n, T f, fwd_axis a = neg_z, z_range z = neg_one_to_one);
-    template<class T> mat<T,4,4> perspective_matrix(T fovy, T aspect, T n, T f, fwd_axis a = neg_z, z_range z = neg_one_to_one) { T y = n*std::tan(fovy / 2), x = y*aspect; return frustum_matrix(-x, x, -y, y, n, f, a, z); }
+    template<class T> mat<T,4,4> perspective_matrix(T fovy, T aspect, T n, T f, fwd_axis a = neg_z, z_range z = neg_one_to_one);
 
     // Provide implicit conversion between linalg::vec<T,M> and std::array<T,M>
     template<class T> struct converter<vec<T,1>, std::array<T,1>> { vec<T,1> operator() (const std::array<T,1> & a) const { return {a[0]}; } };
@@ -748,32 +751,18 @@ template<class T> constexpr linalg::mat<T,3,3> linalg::adjugate(const mat<T,3,3>
             {a.y.x*a.z.y - a.z.x*a.y.y, a.z.x*a.x.y - a.x.x*a.z.y, a.x.x*a.y.y - a.y.x*a.x.y}}; 
 }
 
-template<class T> constexpr linalg::mat<T,4,4> linalg::adjugate(const mat<T,4,4> & a) 
+template<class T> constexpr linalg::mat<T,4,4> linalg::adjugate(const mat<T,4,4> & a)
 {
-    return {{a.y.y*a.z.z*a.w.w + a.w.y*a.y.z*a.z.w + a.z.y*a.w.z*a.y.w - a.y.y*a.w.z*a.z.w - a.z.y*a.y.z*a.w.w - a.w.y*a.z.z*a.y.w,
-             a.x.y*a.w.z*a.z.w + a.z.y*a.x.z*a.w.w + a.w.y*a.z.z*a.x.w - a.w.y*a.x.z*a.z.w - a.z.y*a.w.z*a.x.w - a.x.y*a.z.z*a.w.w,
-             a.x.y*a.y.z*a.w.w + a.w.y*a.x.z*a.y.w + a.y.y*a.w.z*a.x.w - a.x.y*a.w.z*a.y.w - a.y.y*a.x.z*a.w.w - a.w.y*a.y.z*a.x.w,
-             a.x.y*a.z.z*a.y.w + a.y.y*a.x.z*a.z.w + a.z.y*a.y.z*a.x.w - a.x.y*a.y.z*a.z.w - a.z.y*a.x.z*a.y.w - a.y.y*a.z.z*a.x.w},
-            {a.y.z*a.w.w*a.z.x + a.z.z*a.y.w*a.w.x + a.w.z*a.z.w*a.y.x - a.y.z*a.z.w*a.w.x - a.w.z*a.y.w*a.z.x - a.z.z*a.w.w*a.y.x,
-             a.x.z*a.z.w*a.w.x + a.w.z*a.x.w*a.z.x + a.z.z*a.w.w*a.x.x - a.x.z*a.w.w*a.z.x - a.z.z*a.x.w*a.w.x - a.w.z*a.z.w*a.x.x,
-             a.x.z*a.w.w*a.y.x + a.y.z*a.x.w*a.w.x + a.w.z*a.y.w*a.x.x - a.x.z*a.y.w*a.w.x - a.w.z*a.x.w*a.y.x - a.y.z*a.w.w*a.x.x,
-             a.x.z*a.y.w*a.z.x + a.z.z*a.x.w*a.y.x + a.y.z*a.z.w*a.x.x - a.x.z*a.z.w*a.y.x - a.y.z*a.x.w*a.z.x - a.z.z*a.y.w*a.x.x},
-            {a.y.w*a.z.x*a.w.y + a.w.w*a.y.x*a.z.y + a.z.w*a.w.x*a.y.y - a.y.w*a.w.x*a.z.y - a.z.w*a.y.x*a.w.y - a.w.w*a.z.x*a.y.y,
-             a.x.w*a.w.x*a.z.y + a.z.w*a.x.x*a.w.y + a.w.w*a.z.x*a.x.y - a.x.w*a.z.x*a.w.y - a.w.w*a.x.x*a.z.y - a.z.w*a.w.x*a.x.y,
-             a.x.w*a.y.x*a.w.y + a.w.w*a.x.x*a.y.y + a.y.w*a.w.x*a.x.y - a.x.w*a.w.x*a.y.y - a.y.w*a.x.x*a.w.y - a.w.w*a.y.x*a.x.y,
-             a.x.w*a.z.x*a.y.y + a.y.w*a.x.x*a.z.y + a.z.w*a.y.x*a.x.y - a.x.w*a.y.x*a.z.y - a.z.w*a.x.x*a.y.y - a.y.w*a.z.x*a.x.y},
-            {a.y.x*a.w.y*a.z.z + a.z.x*a.y.y*a.w.z + a.w.x*a.z.y*a.y.z - a.y.x*a.z.y*a.w.z - a.w.x*a.y.y*a.z.z - a.z.x*a.w.y*a.y.z,
-             a.x.x*a.z.y*a.w.z + a.w.x*a.x.y*a.z.z + a.z.x*a.w.y*a.x.z - a.x.x*a.w.y*a.z.z - a.z.x*a.x.y*a.w.z - a.w.x*a.z.y*a.x.z,
-             a.x.x*a.w.y*a.y.z + a.y.x*a.x.y*a.w.z + a.w.x*a.y.y*a.x.z - a.x.x*a.y.y*a.w.z - a.w.x*a.x.y*a.y.z - a.y.x*a.w.y*a.x.z,
-             a.x.x*a.y.y*a.z.z + a.z.x*a.x.y*a.y.z + a.y.x*a.z.y*a.x.z - a.x.x*a.z.y*a.y.z - a.y.x*a.x.y*a.z.z - a.z.x*a.y.y*a.x.z}}; 
-}
-
-template<class T> constexpr T linalg::determinant(const mat<T,4,4> & a) 
-{
-    return a.x.x*(a.y.y*a.z.z*a.w.w + a.w.y*a.y.z*a.z.w + a.z.y*a.w.z*a.y.w - a.y.y*a.w.z*a.z.w - a.z.y*a.y.z*a.w.w - a.w.y*a.z.z*a.y.w)
-         + a.x.y*(a.y.z*a.w.w*a.z.x + a.z.z*a.y.w*a.w.x + a.w.z*a.z.w*a.y.x - a.y.z*a.z.w*a.w.x - a.w.z*a.y.w*a.z.x - a.z.z*a.w.w*a.y.x)
-         + a.x.z*(a.y.w*a.z.x*a.w.y + a.w.w*a.y.x*a.z.y + a.z.w*a.w.x*a.y.y - a.y.w*a.w.x*a.z.y - a.z.w*a.y.x*a.w.y - a.w.w*a.z.x*a.y.y)
-         + a.x.w*(a.y.x*a.w.y*a.z.z + a.z.x*a.y.y*a.w.z + a.w.x*a.z.y*a.y.z - a.y.x*a.z.y*a.w.z - a.w.x*a.y.y*a.z.z - a.z.x*a.w.y*a.y.z); 
+    // Laplace expansion along the first two columns: s* are 2x2 sub-determinants of columns x,y and c* of columns z,w,
+    //  each shared by several cofactors (computes adj(a^T)^T, i.e. treats columns as rows, so result vectors are again columns)
+    const T s0 = a.x.x*a.y.y - a.y.x*a.x.y, s1 = a.x.x*a.y.z - a.y.x*a.x.z, s2 = a.x.x*a.y.w - a.y.x*a.x.w,
+            s3 = a.x.y*a.y.z - a.y.y*a.x.z, s4 = a.x.y*a.y.w - a.y.y*a.x.w, s5 = a.x.z*a.y.w - a.y.z*a.x.w;
+    const T c5 = a.z.z*a.w.w - a.w.z*a.z.w, c4 = a.z.y*a.w.w - a.w.y*a.z.w, c3 = a.z.y*a.w.z - a.w.y*a.z.z,
+            c2 = a.z.x*a.w.w - a.w.x*a.z.w, c1 = a.z.x*a.w.z - a.w.x*a.z.z, c0 = a.z.x*a.w.y - a.w.x*a.z.y;
+    return {{ a.y.y*c5 - a.y.z*c4 + a.y.w*c3, -a.x.y*c5 + a.x.z*c4 - a.x.w*c3,  a.w.y*s5 - a.w.z*s4 + a.w.w*s3, -a.z.y*s5 + a.z.z*s4 - a.z.w*s3},
+            {-a.y.x*c5 + a.y.z*c2 - a.y.w*c1,  a.x.x*c5 - a.x.z*c2 + a.x.w*c1, -a.w.x*s5 + a.w.z*s2 - a.w.w*s1,  a.z.x*s5 - a.z.z*s2 + a.z.w*s1},
+            { a.y.x*c4 - a.y.y*c2 + a.y.w*c0, -a.x.x*c4 + a.x.y*c2 - a.x.w*c0,  a.w.x*s4 - a.w.y*s2 + a.w.w*s0, -a.z.x*s4 + a.z.y*s2 - a.z.w*s0},
+            {-a.y.x*c3 + a.y.y*c1 - a.y.z*c0,  a.x.x*c3 - a.x.y*c1 + a.x.z*c0, -a.w.x*s3 + a.w.y*s1 - a.w.z*s0,  a.z.x*s3 - a.z.y*s1 + a.z.z*s0}};
 }
 
 template<class T> linalg::vec<T,4> linalg::rotation_quat(const mat<T,3,3> & m)
@@ -789,13 +778,21 @@ template<class T> linalg::vec<T,4> linalg::rotation_quat(const mat<T,3,3> & m)
 template<class T> linalg::mat<T,4,4> linalg::lookat_matrix(const vec<T,3> & eye, const vec<T,3> & center, const vec<T,3> & view_y_dir, fwd_axis a)
 {
     const vec<T,3> f = normalize(center - eye), z = a == pos_z ? f : -f, x = normalize(cross(view_y_dir, z)), y = cross(z, x);
-    return inverse(mat<T,4,4>{{x,0},{y,0},{z,0},{eye,1}});
+    // inverse of rigid transform {{x,0},{y,0},{z,0},{eye,1}}: transposed rotation, translation -R^T*eye
+    return {{x.x,y.x,z.x,0}, {x.y,y.y,z.y,0}, {x.z,y.z,z.z,0}, {-dot(x,eye),-dot(y,eye),-dot(z,eye),1}};
 }
 
 template<class T> linalg::mat<T,4,4> linalg::frustum_matrix(T x0, T x1, T y0, T y1, T n, T f, fwd_axis a, z_range z) 
 {
     const T s = a == pos_z ? T(1) : T(-1), o = z == neg_one_to_one ? n : 0;
     return {{2*n/(x1-x0),0,0,0}, {0,2*n/(y1-y0),0,0}, {-s*(x0+x1)/(x1-x0),-s*(y0+y1)/(y1-y0),s*(f+o)/(f-n),s}, {0,0,-(n+o)*f/(f-n),0}};
+}
+
+template<class T> linalg::mat<T,4,4> linalg::perspective_matrix(T fovy, T aspect, T n, T f, fwd_axis a, z_range z)
+{
+    // frustum_matrix(-x, x, -y, y, ...) with y = n*tan(fovy/2), x = y*aspect, but without the n/n
+    const T s = a == pos_z ? T(1) : T(-1), o = z == neg_one_to_one ? n : 0, t = std::tan(fovy / 2);
+    return {{1/(aspect*t),0,0,0}, {0,1/t,0,0}, {0,0,s*(f+o)/(f-n),s}, {0,0,-(n+o)*f/(f-n),0}};
 }
 
 #endif
