@@ -10,7 +10,13 @@
 #include <sstream>
 #include <random>
 
+// define STRINGUTIL_NO_STB to use libc sprintf instead of stb_sprintf (e.g. if stb isn't available)
+#ifndef STRINGUTIL_NO_STB
 #include "stb_sprintf.h"
+#else
+#define stbsp_sprintf sprintf
+#define STRINGUTIL_NO_STB_IMPL
+#endif
 
 // Convert define to actual string; the second define is indeed necessary to extract the value!
 #define QUOTE(x) #x
