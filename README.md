@@ -1,6 +1,6 @@
 # ulib #
 
-Support library for [usvg](https://github.com/styluslabs/usvg) and [ugui](https://github.com/styluslabs/ugui)
+Support library for [usvg](https://github.com/styluslabs/usvg) and [ugui](https://github.com/styluslabs/ugui).  The 2D graphics classes (geom, path2d, color, painter, image) formerly here are now in usvg.
 
 Includes some potentially useful single-header libraries:
 * [unet.h](unet.h) - minimal cross-platform sockets wrapper (Windows + Unix, incl. iOS, Android, and macOS)
