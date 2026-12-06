@@ -164,7 +164,7 @@ namespace linalg
         // Function objects for selecting between alternatives
         struct min    { template<class A, class B> constexpr auto operator() (A a, B b) const -> typename std::remove_reference<decltype(a<b ? a : b)>::type { return a<b ? a : b; } };
         struct max    { template<class A, class B> constexpr auto operator() (A a, B b) const -> typename std::remove_reference<decltype(a<b ? b : a)>::type { return a<b ? b : a; } };
-        struct clamp  { template<class A, class B, class C> constexpr auto operator() (A a, B b, C c) const -> typename std::remove_reference<decltype(a<b ? b : a<c ? a : c)>::type { return a<b ? b : a<c ? a : c; } };
+        struct clamp  { template<class A, class B, class C> constexpr auto operator() (A a, B b, C c) const -> decltype(min{}(max{}(a,b),c)) { return min{}(max{}(a,b),c); } };
         struct select { template<class A, class B, class C> constexpr auto operator() (A a, B b, C c) const -> typename std::remove_reference<decltype(a ? b : c)>::type             { return a ? b : c; } };
         struct lerp   { template<class A, class B, class C> constexpr auto operator() (A a, B b, C c) const -> decltype(a*(1-c) + b*c)                                               { return a*(1-c) + b*c; } };
 
@@ -451,6 +451,16 @@ namespace linalg
     template<class F, class A, class B, int M> constexpr A fold(F f, A a, const mat<B,M,3> & b) { return fold(f, fold(f, fold(f, a, b.x), b.y), b.z); }
     template<class F, class A, class B, int M> constexpr A fold(F f, A a, const mat<B,M,4> & b) { return fold(f, fold(f, fold(f, fold(f, a, b.x), b.y), b.z), b.w); }
 
+    // Produce a scalar by applying f(T,T) -> T to pairs of elements from a vec/mat, pairwise (same order as glm's dot): shorter dependency chain than fold, and vectorizable
+    template<class F, class T> constexpr T pairwise(F  , const vec<T,1> & a) { return a.x; }
+    template<class F, class T> constexpr T pairwise(F f, const vec<T,2> & a) { return f(a.x, a.y); }
+    template<class F, class T> constexpr T pairwise(F f, const vec<T,3> & a) { return f(f(a.x, a.y), a.z); }
+    template<class F, class T> constexpr T pairwise(F f, const vec<T,4> & a) { return f(f(a.x, a.y), f(a.z, a.w)); }
+    template<class F, class T, int M> constexpr T pairwise(F f, const mat<T,M,1> & a) { return pairwise(f, a.x); }
+    template<class F, class T, int M> constexpr T pairwise(F f, const mat<T,M,2> & a) { return f(pairwise(f, a.x), pairwise(f, a.y)); }
+    template<class F, class T, int M> constexpr T pairwise(F f, const mat<T,M,3> & a) { return f(f(pairwise(f, a.x), pairwise(f, a.y)), pairwise(f, a.z)); }
+    template<class F, class T, int M> constexpr T pairwise(F f, const mat<T,M,4> & a) { return f(f(pairwise(f, a.x), pairwise(f, a.y)), f(pairwise(f, a.z), pairwise(f, a.w))); }
+
     // Type aliases for the result of calling apply(...) with various arguments, can be used with return type SFINAE to constrian overload sets
     template<class F, class... A> using apply_t = typename detail::apply<F,void,A...>::type;
     template<class F, class... A> using mm_apply_t = typename std::enable_if<detail::apply<F,void,A...>::mm, apply_t<F,A...>>::type;
@@ -478,10 +488,10 @@ namespace linalg
     // Functions for coalescing scalar values
     template<class A> constexpr bool any (const A & a) { return fold(detail::op_or{}, false, a); }
     template<class A> constexpr bool all (const A & a) { return fold(detail::op_and{}, true, a); }
-    template<class A> constexpr scalar_t<A> sum    (const A & a) { return fold(detail::op_add{}, scalar_t<A>(0), a); }
-    template<class A> constexpr scalar_t<A> product(const A & a) { return fold(detail::op_mul{}, scalar_t<A>(1), a); }
-    template<class A> constexpr scalar_t<A> minelem(const A & a) { return fold(detail::min{}, a.x, a); }
-    template<class A> constexpr scalar_t<A> maxelem(const A & a) { return fold(detail::max{}, a.x, a); }
+    template<class A> constexpr scalar_t<A> sum    (const A & a) { return pairwise(detail::op_add{}, a); }
+    template<class A> constexpr scalar_t<A> product(const A & a) { return pairwise(detail::op_mul{}, a); }
+    template<class A> constexpr scalar_t<A> minelem(const A & a) { return pairwise(detail::min{}, a); }
+    template<class A> constexpr scalar_t<A> maxelem(const A & a) { return pairwise(detail::max{}, a); }
     template<class T, int M> int argmin(const vec<T,M> & a) { int j=0; for(int i=1; i<M; ++i) if(a[i] < a[j]) j = i; return j; }
     template<class T, int M> int argmax(const vec<T,M> & a) { int j=0; for(int i=1; i<M; ++i) if(a[i] > a[j]) j = i; return j; }
 
@@ -578,6 +588,7 @@ namespace linalg
     template<class T> constexpr vec<T,2> cross    (T a, const vec<T,2> & b)                     { return {-a*b.y, a*b.x}; }
     template<class T> constexpr vec<T,2> cross    (const vec<T,2> & a, T b)                     { return {a.y*b, -a.x*b}; }
     template<class T> constexpr vec<T,3> cross    (const vec<T,3> & a, const vec<T,3> & b)      { return {a.y*b.z-a.z*b.y, a.z*b.x-a.x*b.z, a.x*b.y-a.y*b.x}; }
+    // (products in a separate expression from the sum, so clang doesn't contract them into FMAs: same results as glm)
     template<class T, int M> constexpr T dot      (const vec<T,M> & a, const vec<T,M> & b)      { return sum(a*b); }
     template<class T, int M> constexpr T length2  (const vec<T,M> & a)                          { return dot(a,a); }
     template<class T, int M> T           length   (const vec<T,M> & a)                          { return std::sqrt(length2(a)); }
