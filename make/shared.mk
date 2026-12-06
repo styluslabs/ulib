@@ -1,5 +1,6 @@
 # shared Makefile fragments (ulib/make): project Makefile includes shared.mk first, then modules (via ADD_MODULE),
-#  then optional embed.mk, then one platform fragment (unix.mk, msvc.mk, android.mk, ios.mk, mac.mk, wasm.mk)
+#  then any other fragments (e.g. ugui/example/embed.mk), then one platform fragment (unix.mk, msvc.mk, android.mk,
+#  ios.mk, mac.mk, wasm.mk)
 # directory of these fragments (relative to project dir), so projects can include them from anywhere
 ULIB_MAKE_DIR := $(patsubst %/,%,$(dir $(lastword $(MAKEFILE_LIST))))
 
