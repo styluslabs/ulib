@@ -74,7 +74,7 @@ BUILDDIRS=$(sort $(dir $(OBJ)))
 # on Windows, existence check doesn't work for directories (?), so use an empty file in each directory instead
 BUILDDIRSMADE=$(BUILDDIRS:%=%.made)
 # packaging: project defines ZIPDIR (folder in zip and msi), DISTRES (files and folders copied into it, besides
-#  $(TGT)), ZIPFILE, and for msi WXS (WiX source), APPVERSION, optional MSIFILE
+#  $(TGT)), ZIPFILE, and for msi WXS (WiX source), APP_VERSION (version.mk), optional MSIFILE
 ZIP = $(BUILDDIR)/$(ZIPFILE)
 WIXBASE=$(basename $(WXS))
 MSIFILE ?= $(WIXBASE).msi
@@ -131,7 +131,7 @@ $(ZIP): $(TGT) $(DISTRES)
 
 $(MSI): $(TGT) $(DISTRES)
 	$(MAKE_DISTDIR)
-	$(WIXCANDLE) -arch x64 -dProductVersion="$(APPVERSION)" -out $(call WINPATH,$(DISTDIR)/$(WIXBASE).wixobj) $(WXS)
+	$(WIXCANDLE) -arch x64 -dProductVersion="$(APP_VERSION)" -out $(call WINPATH,$(DISTDIR)/$(WIXBASE).wixobj) $(WXS)
 	(cd $(call WINPATH,$(DISTDIR)) && $(WIXLIGHT) -ext WixUIExtension -cultures:en-us -out $(call WINPATH,$(WIXBASE).msi) $(call WINPATH,$(WIXBASE).wixobj))
 	move $(call WINPATH,$(DISTDIR)/$(WIXBASE).msi) $(call WINPATH,$(MSI))
 	rmdir /s /q $(call WINPATH,$(DISTDIR))
