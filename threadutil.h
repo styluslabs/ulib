@@ -1,9 +1,18 @@
 #pragma once
 
 #include <algorithm>
-#include <mutex>
-#include <condition_variable>
+#include <chrono>
 #include <climits>
+#include <condition_variable>
+#include <deque>
+#include <functional>
+#include <future>
+#include <memory>
+#include <mutex>
+#include <queue>
+#include <thread>
+#include <type_traits>
+#include <vector>
 
 class Semaphore
 {
@@ -40,14 +49,6 @@ public:
 
 // thread pool based on github.com/progschj/ThreadPool
 
-#include <vector>
-#include <queue>
-#include <memory>
-#include <thread>
-#include <future>
-#include <functional>
-#include <type_traits>
-
 class ThreadPool
 {
 public:
@@ -73,7 +74,7 @@ private:
 inline ThreadPool::ThreadPool(size_t nthreads)
 {
   if(nthreads == 0)
-    nthreads = std::thread::hardware_concurrency();
+    nthreads = std::max(1u, std::thread::hardware_concurrency());  // hardware_concurrency() can return 0
   n_running = nthreads;  // once all threads start and enter wait, n_running will be zero
   for(size_t ii = 0; ii < nthreads; ++ii) {
     workers.emplace_back([this](){
@@ -178,19 +179,24 @@ public:
   void pop_front() { std::lock_guard<std::mutex> lock(mutex); queue.pop_front(); }
   void pop_back() { std::lock_guard<std::mutex> lock(mutex); queue.pop_back(); }
 
+  // previous value of dest is destroyed after unlocking, since its destructor might push to this queue
   bool pop_front(T& dest) {
-    std::lock_guard<std::mutex> lock(mutex);
+    std::unique_lock<std::mutex> lock(mutex);
     if(queue.empty()) return false;
-    dest = std::move(queue.front());
+    T item = std::move(queue.front());
     queue.pop_front();
+    lock.unlock();
+    dest = std::move(item);
     return true;
   }
 
   bool pop_back(T& dest) {
-    std::lock_guard<std::mutex> lock(mutex);
+    std::unique_lock<std::mutex> lock(mutex);
     if(queue.empty()) return false;
-    dest = std::move(queue.back());
+    T item = std::move(queue.back());
     queue.pop_back();
+    lock.unlock();
+    dest = std::move(item);
     return true;
   }
 
