@@ -1,6 +1,13 @@
 # Makefile fragment for MSVC x86 (32-bit) - v. 2018-11-28
 # - for use with gnu make built for Windows: http://www.equation.com/servlet/equation.cmd?fa=make
 
+# make sets its own priority class (inherited by cl.exe, etc.) to keep desktop responsive; BUILD_PRIORITY= to
+#  disable, or e.g. Idle; normal priority on CI (CI set, as by Github Actions)
+BUILD_PRIORITY ?= $(if $(CI),,BelowNormal)
+ifneq ($(BUILD_PRIORITY),)
+  _BUILD_PRIORITY := $(shell powershell -NoProfile -NonInteractive -Command "$$p = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $$PID); while ($$p -and $$p.Name -notlike 'make*') { $$p = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $$p.ParentProcessId) }; if ($$p) { (Get-Process -Id $$p.ProcessId).PriorityClass = '$(BUILD_PRIORITY)' }")
+endif
+
 # should we also define _UNICODE to use for C stdlib fns?
 # common C and C++ flags
 # /MD to use dynamic C runtime (msvcrt DLL); /MT to statically link C runtime (libcmt)
@@ -9,7 +16,7 @@
 CFLAGS += /MT /Zc:preprocessor /utf-8
 # C++
 CXX = cl.exe /nologo
-CXXFLAGS += /std:$(CXX_STD) $(if $(filter 0,$(RTTI)),/GR-) $(if $(filter 0,$(EXCEPTIONS)),/D_HAS_EXCEPTIONS=0)
+CXXFLAGS += /std:$(CXX_STD) $(if $(filter 0,$(RTTI)),/GR-) $(if $(filter 0,$(EXCEPTIONS)),/D_HAS_EXCEPTIONS=0,/EHsc)
 # C
 CC = cl.exe /nologo
 CCFLAGS +=
@@ -57,9 +64,16 @@ INCFLAGS = $(INC:%=/I%) $(INC_PRIVATE:%=/I%) $(INCSYS:%=/I%)
 # defines
 CFLAGS += $(DEFS:%=/D%) $(DEFS_PRIVATE:%=/D%)
 
-# filter for cl with /showIncludes.  If the 5th character of line printed by cl happens to be ':'
-#  it will get swallowed - we could add more matches, e.g., /C:"^[^N]" /C:"^N[^o] etc. if this is a problem.
+# compile w/ header dependencies from cl /showIncludes ($(1): compiler and flags): DEPENDFILT passes cl's output
+#  (except lines w/ ':' as 5th character) and "Note: including file:" lines for headers under DEPENDBASE (others,
+#  e.g. SDK, aren't tracked); each header gets "obj: header" and an empty "header:" rule (as gcc -MP) in the .d
+#  file, so a deleted header just rebuilds the obj; VSLANG: English messages for the "Note:" match
+export VSLANG = 1033
 DEPENDFILT = findstr /I /R /C:"^....[^:]" /C:"^Note:[ ]including[ ]file:[ ][ ]*$(DEPENDBASE)"
+define MSVC_COMPILE
+@type nul > $(basename $@).d
+($(1) /showIncludes $(INCFLAGS) /Fo:$@ /c $< || echo XXXDIE) | @FOR /F "tokens=1,2,3,*" %%A IN ('$(DEPENDFILT)') DO @IF "%%A"=="Note:" ((echo $@: %%D)>>$(basename $@).d & (echo %%D:)>>$(basename $@).d) ELSE (@IF "%%A"=="XXXDIE" (exit 2) ELSE echo %%A %%B %%C %%D)
+endef
 
 SRCBASE=$(basename $(SOURCES))
 OBJ=$(SRCBASE:%=$(OBJDIR)/%.obj)
@@ -100,21 +114,14 @@ msi: $(MSI)
 # force C/C++
 $(OBJDIR)/$(FORCECPP): CFLAGS += /TP
 
-# echo | set /p x="..." is trick to suppress newline; also used for each dependency added to file because I was
-#  unable to get rid of trailing whitespace otherwise (code that didn't add trailing whitespace when run from
-#  batch file did add one when pasted here!).  If the 5th character of line printed by cl happens to be ':'
-#  it will get swallowed - we could add more matches, e.g., /C:"^[^N]" /C:"^N[^o] etc. if this is a problem.
 $(OBJDIR)/%.obj: %.cpp
-	@echo|set /p x="$@: " > $(basename $@).d
-	($(CXX) /showIncludes $(CFLAGS) $(CXXFLAGS) $(INCFLAGS) /Fo:$@ /c $< || echo XXXDIE) | @FOR /F "tokens=1,2,3,*" %%A IN ('$(DEPENDFILT)') DO @IF "%%A"=="Note:" (echo|set /p x="%%D ">>$(basename $@).d) ELSE (@IF "%%A"=="XXXDIE" (exit 2) ELSE echo %%A %%B %%C %%D)
+	$(call MSVC_COMPILE,$(CXX) $(CFLAGS) $(CXXFLAGS))
 
 $(OBJDIR)/%.obj: %.cc
-	@echo|set /p x="$@: " > $(basename $@).d
-	($(CXX) /showIncludes $(CFLAGS) $(CXXFLAGS) $(INCFLAGS) /Fo:$@ /c $< || echo XXXDIE) | @FOR /F "tokens=1,2,3,*" %%A IN ('$(DEPENDFILT)') DO @IF "%%A"=="Note:" (echo|set /p x="%%D ">>$(basename $@).d) ELSE (@IF "%%A"=="XXXDIE" (exit 2) ELSE echo %%A %%B %%C %%D)
+	$(call MSVC_COMPILE,$(CXX) $(CFLAGS) $(CXXFLAGS))
 
 $(OBJDIR)/%.obj: %.c
-	@echo|set /p x="$@: " > $(basename $@).d
-	($(CC) /showIncludes $(CFLAGS) $(CCFLAGS) $(INCFLAGS) /Fo:$@ /c $< || echo XXXDIE) | @FOR /F "tokens=1,2,3,*" %%A IN ('$(DEPENDFILT)') DO @IF "%%A"=="Note:" (echo|set /p x="%%D ">>$(basename $@).d) ELSE (@IF "%%A"=="XXXDIE" (exit 2) ELSE echo %%A %%B %%C %%D)
+	$(call MSVC_COMPILE,$(CC) $(CFLAGS) $(CCFLAGS))
 
 $(OBJDIR)/%.res: %.rc
 	$(RC) $(RCFLAGS) /fo $@ $<
