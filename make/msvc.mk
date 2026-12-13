@@ -126,7 +126,10 @@ $(OBJDIR)/%.obj: %.c
 $(OBJDIR)/%.res: %.rc
 	$(RC) $(RCFLAGS) /fo $@ $<
 
+# a running exe can't be overwritten but can be renamed: move it aside (random suffix in case an older .old is
+#  also still running) so link succeeds; .old files no longer in use are deleted on next link
 $(TGT): $(OBJ) $(RES)
+	-@if exist $(call WINPATH,$@) (del /q $(call WINPATH,$@.old*) 2>NUL & move /y $(call WINPATH,$@) $(call WINPATH,$@.old%RANDOM%) >NUL)
 	$(LD) /out:$@ $^ $(LDFLAGS) $(LIBS)
 	@echo Built $@
 
@@ -156,7 +159,7 @@ $(BUILDDIRSMADE):
 	type nul > $@
 
 clean:
-	cd $(call WINPATH,$(BUILDDIR)) && del /S "*.obj" "*.d" "$(TARGET).exe"
+	cd $(call WINPATH,$(BUILDDIR)) && del /S "*.obj" "*.d" "$(TARGET).exe" "$(TARGET).exe.old*"
 
 # remove build dir for current configuration and generated/downloaded files (rd and del need backslashes)
 distclean:

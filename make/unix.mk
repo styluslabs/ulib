@@ -4,8 +4,11 @@
 
 # common C and C++ flags; always include debug info, use strip for packaging
 # ... don't use -ffast-math, it breaks std::isnan() among other things!
-# MARCH: target CPU (set to, e.g., -march=native for builds only run on the build machine)
-MARCH ?= -march=x86-64-v2
+# MARCH: target CPU (set to, e.g., -march=native for builds only run on the build machine); default x86-64-v2
+#  on x86_64, none elsewhere (GCC rejects x86 -march on ARM etc.); set MARCH explicitly when cross compiling
+ifeq ($(origin MARCH),undefined)
+  MARCH := $(if $(filter x86_64,$(shell uname -m)),-march=x86-64-v2,)
+endif
 CFLAGS += -MMD -MP -g $(MARCH) -fno-trapping-math -Wall -Werror=return-type -Wno-strict-aliasing
 CFLAGS += $(WARN_FLAGS)
 # C++; -Wconditionally-supported catches passing non-POD to varargs fn
