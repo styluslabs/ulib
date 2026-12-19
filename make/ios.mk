@@ -4,6 +4,8 @@
 # ref: https://vojtastavik.com/2018/10/15/building-ios-app-without-xcode/
 
 UNAME_S := $(shell uname -s)
+# App Store Connect upload script, next to this file
+ASC_UPLOAD := python3 $(dir $(lastword $(MAKEFILE_LIST)))asc_upload.py
 SIM ?= 0
 # iPhoneOS 27 SDK libc++ requires iOS 15+ (warns "selected platform is no longer supported" otherwise)
 IOS_MIN ?= 15.0
@@ -13,7 +15,8 @@ ifneq ($(UNAME_S), Darwin)
 #  ~/styluslabs/syncscribble/ios/extract_ios_sdk.py (IOS_SDK dir contains iPhoneOS.sdk and
 #  clang-rt -> .../usr/lib/clang/<ver>/lib/darwin from Xcode), zsign for signing, ideviceinstaller for
 #  `make IOS=1 deploy`.  No ibtool or actool: XIB is replaced by UILaunchScreen (iOS 14+) in Info.plist and app
-#  icons are generated as loose PNGs (CFBundleIconFiles) instead of Assets.car
+#  icons are generated as loose PNGs (CFBundleIconFiles) instead of Assets.car, unless the project supplies an
+#  Assets.car made by actool on macOS (in IOSRES, w/ ICON1024 unset)
 ifneq ($(SIM), 0)
   $(error iOS simulator build not supported on Linux)
 endif
@@ -22,12 +25,39 @@ SDKROOT = $(IOS_SDK)/iPhoneOS.sdk
 TARGET_ARCH = arm64-apple-ios$(IOS_MIN)
 CLANG = clang++ -target $(TARGET_ARCH) -isysroot $(SDKROOT)
 CROSS_LDFLAGS = -fuse-ld=lld $(IOS_SDK)/clang-rt/libclang_rt.ios.a
+# SDK headers (e.g. os_log) use Apple clang only attributes like stack_protector_ignore
+CFLAGS += -Wno-unknown-attributes
 AR = llvm-ar rcs
 ARFLAGS =
 STRIP = llvm-strip
+# dSYM for symbolicating crash reports (from the unstripped exe, which has the debug map) and where `make IOS=1
+#  appstore` archives it: <bundle id>-<version>-<build>-<UUID>.dSYM (keep for every uploaded build; lld UUIDs
+#  all start w/ 4C4C44, "LLD")
+DSYMUTIL = dsymutil
+IOS_DSYM_ARCHIVE ?= $(IOS_SDK)/dsyms
 XCASSETS =
 XIB =
-PLIST_FIXUP = perl -0777 -pi -e 's{<key>UILaunchStoryboardName</key>\s*<string>[^<]*</string>}{<key>UILaunchScreen</key>\n\t<dict/>}' $(TGTDIR)/Info.plist
+# MinimumOSVersion always set to IOS_MIN (deployment target the code is compiled for); build info keys Xcode
+#  adds to Info.plist (App Store checks them): SDK values from the SDK, Xcode values from
+#  the Xcode the SDK was extracted from (IOS_XCODE, needs Contents/version.plist), BuildMachineOSBuild =
+#  latest macOS release (27.3 as of 2026-12-19; override w/ BUILD_MACHINE_OS_BUILD)
+IOS_XCODE ?= $(IOS_SDK)/Xcode.app
+BUILD_MACHINE_OS_BUILD ?= 26C62
+PLIST_GET = python3 -c 'import plistlib,sys; print(plistlib.load(open(sys.argv[1],"rb"))[sys.argv[2]])'
+IOS_SDK_VERSION := $(shell $(PLIST_GET) $(SDKROOT)/SDKSettings.plist Version)
+IOS_SDK_BUILD := $(shell $(PLIST_GET) $(SDKROOT)/System/Library/CoreServices/SystemVersion.plist ProductBuildVersion)
+XCODE_VERSION := $(shell $(PLIST_GET) $(IOS_XCODE)/Contents/version.plist CFBundleShortVersionString)
+XCODE_BUILD := $(shell $(PLIST_GET) $(IOS_XCODE)/Contents/version.plist ProductBuildVersion)
+# DTXcode: 4 digits, e.g. 27.2 -> 2720, 16.2.1 -> 1621
+DTXCODE := $(shell printf '%02d%d%d' $(subst ., ,$(XCODE_VERSION)) 0 0 | cut -c1-4)
+PLIST_DTKEYS = python3 -c 'import plistlib,sys; f=sys.argv[1]; d=plistlib.load(open(f,"rb")); \
+  d.update(zip(sys.argv[2::2], sys.argv[3::2])); plistlib.dump(d, open(f,"wb"))' $(TGTDIR)/Info.plist \
+  DTPlatformName iphoneos DTPlatformVersion $(IOS_SDK_VERSION) DTPlatformBuild $(IOS_SDK_BUILD) \
+  DTSDKName iphoneos$(IOS_SDK_VERSION) DTSDKBuild $(IOS_SDK_BUILD) DTCompiler com.apple.compilers.llvm.clang.1_0 \
+  DTXcode $(DTXCODE) DTXcodeBuild $(XCODE_BUILD) BuildMachineOSBuild $(BUILD_MACHINE_OS_BUILD) \
+  MinimumOSVersion $(IOS_MIN)
+PLIST_FIXUP = perl -0777 -pi -e 's{<key>UILaunchStoryboardName</key>\s*<string>[^<]*</string>}{<key>UILaunchScreen</key>\n\t<dict/>}' $(TGTDIR)/Info.plist && \
+  $(PLIST_DTKEYS)
 # app icons: loose PNGs generated from single 1024x1024 icon (ICON1024) - names must match CFBundleIconFiles
 ICONSIZES = 60x60@2x:120 60x60@3x:180 76x76@2x:152 83.5x83.5@2x:167
 ICONPNGS = $(if $(ICON1024),$(foreach s,$(ICONSIZES),$(OBJDIR)/icons/AppIcon$(word 1,$(subst :, ,$(s))).png))
@@ -42,6 +72,13 @@ ifneq ($(IOS_SIGN_KEY),)
 else
   SIGN = @echo "*** IOS_SIGN_KEY not set - ad-hoc signing only" && zsign -q -f -a $(TGTDIR)
 endif
+# App Store distribution: `make IOS=1 appstore` copies the (dev signed) app and re-signs the copy w/
+#  IOS_DIST_KEY (+ IOS_DIST_CERT, IOS_DIST_PASS), IOS_DIST_PROFILE (App Store profile; default from
+#  IOS_DIST_PROFILE_<bundle id> in signing.mk, bundle id = IOS_BUNDLE_ID set by project) and XCENT_DIST
+#  entitlements (set by project), giving $(BUILDDIR)/appstore/$(TARGET).ipa for upload
+IOS_DIST_PROFILE ?= $(IOS_DIST_PROFILE_$(IOS_BUNDLE_ID))
+APPSTORE_SIGN = zsign -q -f -k $(IOS_DIST_KEY) $(if $(IOS_DIST_CERT),-c $(IOS_DIST_CERT)) \
+  $(if $(IOS_DIST_PASS),-p '$(IOS_DIST_PASS)') -m $(IOS_DIST_PROFILE) -e $(XCENT_DIST)
 
 else
 # run `xcrun --sdk iphoneos --find clang` to get path to clang
@@ -102,6 +139,9 @@ endif
 #endif
 
 
+# bundle ID for Info.plist ($(PRODUCT_BUNDLE_IDENTIFIER)) and App Store profile lookup
+PLISTENV += $(if $(IOS_BUNDLE_ID),PRODUCT_BUNDLE_IDENTIFIER=$(IOS_BUNDLE_ID))
+
 # project independent stuff
 
 # assumes *FLAGS variables use deferred evaluation
@@ -132,7 +172,7 @@ NIB=$(XIBBASE:%=$(OBJDIR)/%.nib)
 # sort removes duplicates (which cause make error)
 BUILDDIRS=$(sort $(dir $(OBJ))) $(TGTDIR)
 
-.PHONY: all ipa deploy clean distclean
+.PHONY: all ipa deploy appstore upload upload-check clean distclean
 
 all: $(TGT)
 
@@ -161,6 +201,7 @@ $(OBJDIR)/%.nib: %.xib
 # note that you can use, e.g., ifeq($DEBUG),0) *unindented* instead of bash test
 $(TGT): $(OBJ) $(IOSRES) $(NIB) $(ICONPNGS) $(INFOPLIST)
 	$(LD) -o $@ $(OBJ) $(LDFLAGS) $(LIBS)
+	test $(DEBUG) -ne 0 -o -z "$(DSYMUTIL)" || (rm -rf $(DSYM) && $(DSYMUTIL) $@ -o $(DSYM))
 	test $(DEBUG) -ne 0 || $(STRIP) $@
 	test -z "$(IOSRES)$(ICONPNGS)" || cp -R $(IOSRES) $(ICONPNGS) $(TGTDIR)
 	rm -rf $(addprefix $(TGTDIR)/,$(IOSRES_GIT))
@@ -186,6 +227,36 @@ deploy: $(TGT)
 	cp -R $(TGTDIR) $(BUILDDIR)/deploy/Payload/
 	(cd $(BUILDDIR)/deploy && zip -qrX $(TARGET).ipa Payload)
 	ideviceinstaller install $(DEVIPA)
+
+# App Store build: requires a release build (DEBUG=0, also checked by App Store for get-task-allow)
+APPSTOREDIR = $(BUILDDIR)/appstore
+DSYM = $(BUILDDIR)/$(TARGET).dSYM
+appstore: $(TGT)
+	@test -n "$(IOS_DIST_KEY)" -a -n "$(IOS_DIST_PROFILE)" -a -n "$(XCENT_DIST)" || \
+	  (echo "*** IOS_DIST_KEY, IOS_DIST_PROFILE (or IOS_DIST_PROFILE_$(IOS_BUNDLE_ID)) and XCENT_DIST must be set for App Store signing" && false)
+	@test $(DEBUG) -eq 0 || (echo "*** App Store build must be a release build (DEBUG=0)" && false)
+	$(PACKAGE_CHECK)
+	rm -rf $(APPSTOREDIR) && mkdir -p $(APPSTOREDIR)/Payload
+	cp -R $(TGTDIR) $(APPSTOREDIR)/Payload/
+	$(APPSTORE_SIGN) $(APPSTOREDIR)/Payload/$(APPDIR)
+	(cd $(APPSTOREDIR) && zip -qrX $(TARGET).ipa Payload)
+	@test -z "$(DSYMUTIL)" || { \
+	  u=$$(llvm-dwarfdump --uuid $(TGT) | awk '{print $$2}'); \
+	  test -n "$$u" -a "$$u" = "$$(llvm-dwarfdump --uuid $(DSYM)/Contents/Resources/DWARF/$(TARGET) 2>/dev/null | awk '{print $$2}')" || \
+	    { echo "*** $(DSYM) missing or doesn't match $(TGT) ($$u)" && false; }; \
+	  n=$$(python3 -c 'import plistlib,sys; d=plistlib.load(open(sys.argv[1],"rb")); \
+	    print("%s-%s-%s" % (d["CFBundleIdentifier"], d["CFBundleShortVersionString"], d["CFBundleVersion"]))' $(TGTDIR)/Info.plist); \
+	  d=$(IOS_DSYM_ARCHIVE)/$$n-$$u.dSYM; mkdir -p $(IOS_DSYM_ARCHIVE) && rm -rf $$d && cp -R $(DSYM) $$d && echo "dSYM: $$d"; }
+
+# upload App Store build to App Store Connect (then add it to TestFlight and/or an App Store version on the
+#  website); needs ASC_KEY (.p8), ASC_KEY_ID, ASC_ISSUER_ID (App Store Connect API key, e.g. in signing.mk);
+#  upload-check only checks the key and looks up the app
+ASC_ARGS = --key '$(ASC_KEY)' --key-id '$(ASC_KEY_ID)' --issuer-id '$(ASC_ISSUER_ID)'
+upload: appstore
+	$(ASC_UPLOAD) $(ASC_ARGS) $(APPSTOREDIR)/$(TARGET).ipa
+
+upload-check: appstore
+	$(ASC_UPLOAD) $(ASC_ARGS) --check $(APPSTOREDIR)/$(TARGET).ipa
 
 $(LIBTGT): $(OBJ)
 	$(AR) -o $@ $^ $(ARFLAGS)
