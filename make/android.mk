@@ -3,7 +3,7 @@
 # - https://android.googlesource.com/platform/ndk/+/master/docs/BuildSystemMaintainers.md
 
 # common C and C++ flags
-CFLAGS += -MMD -MP -fPIC -fvisibility=hidden -ffunction-sections -fdata-sections -Wall -Werror=return-type -Wno-strict-aliasing
+CFLAGS += -MMD -MP -fPIC -fvisibility=hidden -ffunction-sections -fdata-sections -Wall -Werror=return-type -Wno-strict-aliasing -gz=zstd
 CFLAGS += $(WARN_FLAGS)
 NDK_PREBUILT := $(wildcard $(ANDROID_NDK_HOME)/toolchains/llvm/prebuilt/*)
 # C++
@@ -14,7 +14,7 @@ CC = $(NDK_PREBUILT)/bin/clang --target=aarch64-linux-android21
 CCFLAGS += --std=c99 -Werror=implicit-function-declaration -Werror=int-conversion
 # linker
 LD = $(CXX) -shared
-LDFLAGS += --std=$(CXX_STD) -static-libstdc++ $(EXCEPTIONS_FLAG) $(NO_RTTI_FLAG) -fPIC -fvisibility=hidden -Wl,-soname,$(TARGET) -Wl,--exclude-libs,ALL -Wl,--build-id=sha1 -Wl,--no-rosegment -Wl,--no-undefined-version -Wl,--fatal-warnings -Wl,--no-undefined -Qunused-arguments -Wl,--gc-sections
+LDFLAGS += --std=$(CXX_STD) -static-libstdc++ $(EXCEPTIONS_FLAG) $(NO_RTTI_FLAG) -fPIC -fvisibility=hidden -Wl,-soname,$(TARGET) -Wl,--exclude-libs,ALL -Wl,--build-id=sha1 -Wl,--no-rosegment -Wl,--no-undefined-version -Wl,--fatal-warnings -Wl,--no-undefined -Qunused-arguments -Wl,--gc-sections -gz=zstd
 # strip/objcopy; alternatively, we could let gradle strip library
 STRIP = $(NDK_PREBUILT)/bin/llvm-strip -s
 
@@ -26,7 +26,7 @@ ifneq ($(DEBUG), 0)
   LDFLAGS += -rdynamic
 else
   # use ffunction-sections + gc-sections to remove unused functions
-  CFLAGS += -O2 -g -DNDEBUG
+  CFLAGS += -O2 -g1 -DNDEBUG
   LDFLAGS += -O2
 endif
 

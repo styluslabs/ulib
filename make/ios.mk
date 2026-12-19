@@ -73,7 +73,8 @@ SIGN = cp $(PROVISIONING_PROFILE) $(TGTDIR)/embedded.mobileprovision && \
   $(CODESIGN) --generate-entitlement-der --entitlements $(XCENT) $(TGTDIR)
 endif
 
-CFLAGS += -MMD -MP -Wall -Werror=return-type $(WARN_FLAGS)
+# -gz has no effect on Mach-O (clang ignores it), kept for consistency w/ other platforms
+CFLAGS += -MMD -MP -Wall -Werror=return-type -gz $(WARN_FLAGS)
 CXX = $(CLANG)
 CXXFLAGS += --std=$(CXX_STD) $(EXCEPTIONS_FLAG) $(NO_RTTI_FLAG)
 CC = $(CLANG) -x c
@@ -92,7 +93,7 @@ ifneq ($(DEBUG), 0)
   CFLAGS += -O0 -g
   LDFLAGS += -rdynamic
 else
-  CFLAGS += -O2 -fno-omit-frame-pointer -g -DNDEBUG
+  CFLAGS += -O2 -fno-omit-frame-pointer -g1 -DNDEBUG
   LDFLAGS += -dead_strip
 endif
 
